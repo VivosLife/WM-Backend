@@ -25,7 +25,7 @@ for a decision).
 | 3 | Account deletion | done (removal from backups waits for phase 6) |
 | 4 | Own photos (R2) | done |
 | 5 | Email | done locally; live sender blocked |
-| 6 | Deployment and backups | built; waiting to be run on the VPS |
+| 6 | Deployment and backups | built; running on the VPS (4 Dec 2026), waiting for the phone test off Wi-Fi |
 | 7 | Encryption at rest | done; the dev database sealed 1 Dec 2026 |
 | 8 | Server for the held-back screens | open (devices and complaints built; notifications open) |
 | 9 | Membership and billing | built (RevenueCat; purchases tested only once the development build and store products exist) |
@@ -73,9 +73,13 @@ the VPS (`pm2 start deploy/pm2.json && pm2 save`; it migrates at every start), a
 off the internet. Fixed on the way: behind nginx every request looked like 127.0.0.1, so one sign-in limit would have
 locked everyone out at once (`trustProxy`, test seen failing first).
 
-**Waits for** (owner): the email sender's SMTP values (the API's address is `wmapi.vivos-life.com`); the backup
-bucket (after the manager's review of where data is kept); then the owner runs the server steps one at a time. Done when
-the app on a phone off the laptop's Wi-Fi signs in, syncs, and a backup restores into an empty database.
+Running on the VPS since 4 Dec 2026 (owner ran the steps): `/root/what-matters/WM-Backend` (owner's choice of path), pm2
+`what-matters-api` on 127.0.0.1:3100, nginx with Let's Encrypt at `https://wmapi.vivos-life.com` (GoDaddy DNS), Postgres
+on the VPS, nightly backup at 03:15; a backup restored into an empty database (11 tables). Its own master and backup keys
+in `/root/what-matters/.keys/`. For testing only, until launch (owner, 4 Dec 2026): email through Mailtrap, photos and
+backups in the laptop's R2 bucket with its token (backups under `backups/`), no offline copy of either key yet. Before
+launch: the live SMTP values, a bucket and token of its own (backups apart from photos), offline copies of both keys.
+Done when the app on a phone off the laptop's Wi-Fi signs in and syncs.
 
 ### 7. Encryption at rest: done
 
