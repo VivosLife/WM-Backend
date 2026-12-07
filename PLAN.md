@@ -27,7 +27,7 @@ for a decision).
 | 5 | Email | done locally; live sender blocked |
 | 6 | Deployment and backups | built; running on the VPS (4 Dec 2026), waiting for the phone test off Wi-Fi |
 | 7 | Encryption at rest | done; the dev database sealed 1 Dec 2026 |
-| 8 | Server for the held-back screens | open (devices and complaints built; notifications open) |
+| 8 | Server for the held-back screens | done (devices, complaints; the notifications list reads complaint replies from `GET /complaints`, no new route) |
 | 9 | Membership and billing | built (RevenueCat; purchases tested only once the development build and store products exist) |
 | 10 | After the phone app | open |
 | 11 | Admin routes for the central Vivos panel | complaints, support access and account help built (test sections Complaint replies, Support access, Account help); membership open |
