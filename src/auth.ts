@@ -1,7 +1,8 @@
 // Accounts and sessions. Passwords: argon2id. Tokens: 32 random bytes, sent once, stored only as SHA-256.
 // Access lasts minutes; refresh rotates, and reusing an old one revokes the session. A new account signs in only after the
-// 6-digit code sent to its email is entered; password reset uses the same kind of code. Deleting an account schedules it
-// DELETE_DAYS out; until then it works as before and can be kept, and purgeDeleted (run by the server) removes it after.
+// 6-digit code sent to its email is entered; password reset uses the same kind of code. Deleting an account from the
+// phone removes it at once with its photos (App Review 5.1.1(v)); one scheduled by the support team (src/admin.ts) works
+// as before until its date, can be kept, and purgeDeleted (run by the server) removes it after.
 // Errors never say whether an email has an account.
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { hash, verify } from '@node-rs/argon2';
@@ -9,6 +10,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Config } from './config.ts';
 import type { CodePurpose, NewSession, Repo } from './repo.ts';
 import { codeMail, MOODS, type Mailer } from './mail.ts';
+import { userPrefix, type PhotoStore } from './photos.ts';
 
 const sha256 = (t: string) => createHash('sha256').update(t).digest();
 const token = () => randomBytes(32).toString('base64url');
@@ -20,7 +22,7 @@ const INVALID = { error: 'invalid_credentials' };
 // Verifying against this when the email is unknown keeps login equally slow either way, so timing doesn't reveal accounts.
 const DUMMY = await hash('no account has this password');
 
-/** Days between asking to delete an account and its deletion: the handoff's privacy notice and Privacy sheet promise 30. */
+/** Days between the support team scheduling a deletion (asked for by email) and the deletion, which the person can stop. */
 export const DELETE_DAYS = 30;
 
 export type Tokens = { accessToken: string; refreshToken: string; accessExpiresAt: string };
@@ -114,7 +116,7 @@ export const codeSender =
     );
   };
 
-export function authRoutes(app: FastifyInstance, repo: Repo, cfg: Config, mail: Mailer) {
+export function authRoutes(app: FastifyInstance, repo: Repo, cfg: Config, mail: Mailer, photos: PhotoStore) {
   // Tight limits on the routes a password guesser would use.
   const limited = { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } };
   const sendCode = codeSender(repo, cfg, mail);
@@ -201,14 +203,15 @@ export function authRoutes(app: FastifyInstance, repo: Repo, cfg: Config, mail: 
     },
   );
 
-  // The account: when it is due to be deleted (null when it isn't). The app shows Keep my account while it is.
+  // The account: when the support team has scheduled its deletion (null when it isn't). The app shows Keep my account while it is.
   app.get('/account', async (req, reply) => {
     const userId = await userOf(repo, req);
     if (!userId) return reply.code(401).send({ error: 'signed_out' });
     return { deleteAt: (await repo.deleteAt(userId))?.toISOString() ?? null };
   });
 
-  // Schedules deletion DELETE_DAYS from now, after the password is entered again. Nothing is removed until then.
+  // Deletes the account at once, after the password is entered again: sessions, codes and records cascade from its row.
+  // Photos first, so a failure there leaves the account whole for the phone to try again.
   app.delete<{ Body: { password: string } }>(
     '/account',
     { ...limited, schema: { body: deleteBody } },
@@ -217,7 +220,9 @@ export function authRoutes(app: FastifyInstance, repo: Repo, cfg: Config, mail: 
       if (!userId) return reply.code(401).send({ error: 'signed_out' });
       const h = await repo.passwordHashOf(userId);
       if (!h || !(await verify(h, req.body.password))) return reply.code(401).send(INVALID);
-      return { deleteAt: (await repo.scheduleDelete(userId, DELETE_DAYS))!.toISOString() };
+      await photos.deleteAll(userPrefix(userId));
+      await repo.deleteUser(userId);
+      return reply.code(204).send();
     },
   );
 

@@ -186,7 +186,8 @@ export const adminRoutes = (repo: Repo, cfg: Config, mail: Mailer) => async (app
     return reply.code(204).send();
   });
 
-  // Deletion asked for outside the app (by email to support): the same 30 days the person gets, which they can still stop.
+  // Deletion asked for outside the app (by email to support): scheduled DELETE_DAYS out, so the person can still stop it
+  // if the email wasn't theirs. In the app it is immediate (src/auth.ts).
   app.post<{ Params: { id: string } }>('/admin/v1/accounts/:id/delete', async (req, reply) => {
     const t = await target(req, reply);
     if (!t) return;

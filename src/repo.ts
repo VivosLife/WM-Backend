@@ -112,6 +112,10 @@ export function createRepo(db: Db, keys: Keys) {
       );
       return rows[0]?.delete_at ?? null;
     },
+    /** Deletes one account now, with everything that cascades from it. */
+    async deleteUser(userId: string) {
+      await db.query('DELETE FROM users WHERE id = $1', [userId]);
+    },
     /** Deletes every account whose date has come: sessions, codes and household records go with it (ON DELETE CASCADE).
      *  The ids deleted, so their photos can go too. */
     async purgeDeleted(): Promise<string[]> {

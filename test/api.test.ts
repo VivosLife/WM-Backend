@@ -240,49 +240,24 @@ test("design tokens are the handoff's, unchanged", { skip: !fs.existsSync(HANDOF
   assert.deepEqual(JSON.parse(fs.readFileSync(HANDOFF_TOKENS, 'utf8')), tokens);
 });
 
-test('account deletion: password again, 30 days to change your mind, then everything goes', async () => {
+test('account deletion: password again, then everything goes at once', async () => {
   const t = await fresh();
   try {
     const a = await t.register(),
       b = await t.register('sam@example.com');
     await t.call('PUT', '/blobs/pf', { version: 0, envelope: env('sealed') }, a.accessToken);
     await t.call('PUT', '/blobs/pf', { version: 0, envelope: env('sam') }, b.accessToken);
-    const repo = createRepo(t.db, t.cfg.keys),
-      days = async () => {
-        const d = (await t.call('GET', '/account', undefined, a.accessToken)).json().deleteAt;
-        return d && Math.round((Date.parse(d) - Date.now()) / 86_400_000);
-      };
-    assert.equal(await days(), null);
+    const repo = createRepo(t.db, t.cfg.keys);
 
     assert.equal((await t.call('DELETE', '/account', { password: 'correct horse' })).statusCode, 401, 'signed in only');
     const wrong = await t.call('DELETE', '/account', { password: 'wrong horse!' }, a.accessToken);
     assert.equal(wrong.statusCode, 401);
     assert.deepEqual(wrong.json(), { error: 'invalid_credentials' });
+    assert.ok(await repo.userByEmail('alex@example.com'), 'a wrong password deletes nothing');
 
+    // The account, its sessions and its records go; other accounts are untouched.
     const del = await t.call('DELETE', '/account', { password: 'correct horse' }, a.accessToken);
-    assert.equal(del.statusCode, 200);
-    assert.equal(await days(), DELETE_DAYS);
-    assert.equal((await repo.purgeDeleted()).length, 0, 'nothing goes before the date');
-    assert.equal(
-      (await t.call('GET', '/blobs', undefined, a.accessToken)).json().length,
-      1,
-      'still there to see and download',
-    );
-    assert.equal(
-      (await t.call('POST', '/auth/login', { email: 'alex@example.com', password: 'correct horse' })).statusCode,
-      200,
-      'and to sign in to',
-    );
-
-    // Keep my account cancels it; asking again starts a fresh 30 days.
-    assert.equal((await t.call('POST', '/account/keep', undefined, a.accessToken)).statusCode, 204);
-    assert.equal(await days(), null);
-    await t.call('DELETE', '/account', { password: 'correct horse' }, a.accessToken);
-
-    // The date comes: the account, its sessions and its records go; other accounts are untouched.
-    const alex = (await repo.userByEmail('alex@example.com'))!.id;
-    await t.db.query("UPDATE users SET delete_at = now() - interval '1 second' WHERE id = $1", [alex]);
-    assert.equal((await repo.purgeDeleted()).length, 1);
+    assert.equal(del.statusCode, 204);
     const left = async (sql: string) => (await t.db.query(sql)).rows.map((r) => r.n);
     assert.equal(await repo.userByEmail('alex@example.com'), null);
     assert.ok(await repo.userByEmail('sam@example.com'));
@@ -833,7 +808,7 @@ test('admin account help: find by email, sign devices out, resend the code, sche
 
     // Deletion on request: 30 days, the same as the person's own, and it can be stopped.
     const del = (await act(`/admin/v1/accounts/${a.id}/delete`)).json();
-    assert.equal(Math.round((Date.parse(del.deleteAt) - Date.now()) / 86_400_000), 30);
+    assert.equal(Math.round((Date.parse(del.deleteAt) - Date.now()) / 86_400_000), DELETE_DAYS);
     assert.equal(
       (await act('/admin/v1/accounts/lookup', { email: 'alex@example.com', staffId: 's1' })).json().deleteAt,
       del.deleteAt,

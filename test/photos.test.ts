@@ -57,13 +57,15 @@ test('a deleted account’s photos go with it, and no one else’s', async () =>
         headers: { 'content-type': 'image/jpeg', authorization: 'Bearer ' + tok },
       });
     assert.equal(t.photos.keys().length, 2);
-    await t.call('DELETE', '/account', { password: 'correct horse' }, a.accessToken);
+    // Deleted from the phone: at once.
+    assert.equal((await t.call('DELETE', '/account', { password: 'correct horse' }, a.accessToken)).statusCode, 204);
     const repo = createRepo(t.db, t.cfg.keys),
-      alex = (await repo.userByEmail('alex@example.com'))!.id;
-    await t.db.query("UPDATE users SET delete_at = now() - interval '1 second' WHERE id = $1", [alex]);
-    assert.equal(await purgeAccounts(repo, t.photos), 1);
-    const sam = (await repo.userByEmail('sam@example.com'))!.id;
+      sam = (await repo.userByEmail('sam@example.com'))!.id;
     assert.deepEqual(t.photos.keys(), [`u/${sam}/${ID}.jpg`]);
+    // Scheduled by the support team (src/admin.ts): when the date comes.
+    await t.db.query("UPDATE users SET delete_at = now() - interval '1 second' WHERE id = $1", [sam]);
+    assert.equal(await purgeAccounts(repo, t.photos), 1);
+    assert.deepEqual(t.photos.keys(), []);
   } finally {
     await t.close();
   }

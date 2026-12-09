@@ -30,7 +30,7 @@ export async function buildApp(db: Db, cfg: Config, mail: Mailer, photos: PhotoS
     await repo.health();
     return { ok: true };
   });
-  authRoutes(app, repo, cfg, mail);
+  authRoutes(app, repo, cfg, mail, photos);
   await app.register(blobRoutes(repo));
   await app.register(complaintRoutes(repo, cfg, mail));
   await app.register(photoRoutes(repo, photos));
