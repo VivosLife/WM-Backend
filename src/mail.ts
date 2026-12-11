@@ -132,3 +132,32 @@ export function complaintMail(ref: string, from: string, received: string, ackBy
     text: `Reference: ${ref}\nAccount: ${from}\nReceived: ${received}\nAcknowledge by: ${ackBy}\n\n${text}`,
   };
 }
+
+// Wording not in the handoff: for owner review. name is the inviter's first name as their phone has it.
+const INVITE_COPY = {
+  subject: (name: string) => `${name} has invited you to What Matters`,
+  lead: (name: string) => `${name} has invited you to share a household plan in What Matters. Your code is`,
+  how: 'Open What Matters, sign in or create an account with this email address, then go to You and choose Join a household. Enter the code there.',
+  note: (minutes: number) =>
+    `It works for ${minutes} minutes. If it runs out, ask for a new one. If you weren't expecting this, you can ignore this email.`,
+};
+const esc = (s: string) =>
+  s.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!);
+
+/** An invitation to join a household (src/households.ts), with its 8 character code, in the inviter's mood. The only
+ *  typed value is the inviter's name, escaped wherever it is drawn as HTML. */
+export function inviteMail(name: string, code: string, minutes: number, mood?: string | null) {
+  const html = moodPage(
+    mood,
+    esc(INVITE_COPY.subject(name)),
+    (c) => `<p style="margin:0 0 14px;color:${c.ink};">${esc(INVITE_COPY.lead(name))}</p>
+<div class="wm-code" style="background:${c.wash};border-radius:18px;padding:20px 12px;text-align:center;font-family:Manrope,${SANS};font-weight:800;font-size:34px;line-height:1.1;letter-spacing:6px;color:${c.ink};">${code}</div>
+<p style="margin:24px 0 0;color:${c.ink};">${INVITE_COPY.how}</p>
+<p style="margin:14px 0 0;font-size:14px;color:${c.muted};">${INVITE_COPY.note(minutes)}</p>`,
+  );
+  return {
+    subject: INVITE_COPY.subject(name),
+    text: `${INVITE_COPY.lead(name)} ${code}.\n\n${INVITE_COPY.how}\n\n${INVITE_COPY.note(minutes)}`,
+    html,
+  };
+}

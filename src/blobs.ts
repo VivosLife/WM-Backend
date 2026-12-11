@@ -6,9 +6,9 @@ import type { Repo } from './repo.ts';
 
 export const KINDS = ['cfg', 'pf', 'plan'] as const;
 // ponytail: 1 MB per record is far above a household's size; raise it if attachments ever go in a blob.
-const MAX_ENVELOPE = 1_000_000;
+export const MAX_ENVELOPE = 1_000_000;
 
-const putBody = {
+export const putBody = {
   type: 'object',
   required: ['version', 'envelope'],
   additionalProperties: false,

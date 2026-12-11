@@ -22,6 +22,7 @@ is shared with the developer.
 | 9 | Membership and billing | built; off while `MEMBERSHIP_FREE_UNTIL` is empty |
 | 10 | After the phone app | open |
 | 11 | Admin routes for the central Vivos panel | complaints, support access, account help built; membership open |
+| 12 | Households (partner sharing) | records by part (I2) and invites (I3) built, 11 Dec 2026; support and admin next (I5) |
 
 ### 1. Accounts and sessions
 
@@ -84,3 +85,22 @@ Data shared with the other Vivos apps through APIs; Ask What Matters; monitoring
 `admin_requests`; no secret, no routes): support tickets (`/admin/v1/support/tickets`), support access (`src/support.ts`,
 the person's readable copy for 24 hours, each view in `support_views`), account help (`/admin/v1/accounts`: find by email,
 sign devices out, a new code, schedule or cancel deletion). Next: membership state.
+
+### 12. Households (partner sharing): records built, invites next
+
+Built (I2): `src/households.ts`, migration 011. `GET /household` makes a household of one the first time (its data key
+needs the master key, so not in SQL) and gives the member id, the partner's (`partner` until they have a login) and the
+records the member may read; `PUT /household/records/:part` saves over a version. A member never reads or writes another's
+`me:` record. The phone moves old `/blobs` into parts itself, once; the server never opens them.
+
+Built (I3): migration 012, the routes below in `src/households.ts`, the invite email in `src/mail.ts`. An invite is a code
+only (8 characters, an hour, five tries); `GET /household` also gives `may`, the parts the phone may read and write. The
+design this followed:
+
+
+Design in `../mobile/PLAN.md` phase 15 I. Server side: `households` (owner), `members` (role, what they share),
+`invites` (address sealed and hashed, what is shared, a hashed one-time token, expiry), `records` (household, kind, owner
+member where personal, version, envelope); a data key per household; every record read and write checks the member may
+see that part, with tests that unshared records never leave the server; routes to invite, cancel, preview and accept an
+invite, change what is shared, remove, leave and make owner; deleting the owner's account deletes the household unless
+ownership moved first. Invite by mobile number (SMS) is pending.

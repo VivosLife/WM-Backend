@@ -16,6 +16,16 @@ export type NewSession = { accessHash: Buffer; accessExpires: Date; refreshHash:
 export type Device = { id: string; name: string | null; lastUsed: Date; me: boolean };
 export type CodePurpose = 'reset' | 'verify';
 export type Blob = { kind: string; version: number; envelope: Buffer; updatedAt: Date };
+export type Role = 'owner' | 'member';
+/** What a member shares with the other: the invite sheet's four choices. */
+export const SHARES = ['cash', 'cover', 'people', 'docs'] as const;
+export type Share = (typeof SHARES)[number];
+export type Member = { id: string; role: Role; shares: Share[] };
+export type Household = { id: string; member: string; role: Role; members: Member[] };
+/** The invitation a household has waiting, as its owner sees it. */
+export type Invite = { to: string; from: string; shares: Share[]; expiresAt: Date; at: Date };
+export type JoinResult = 'joined' | 'in_household' | 'has_member' | 'gone';
+export type Rec = { part: string; version: number; envelope: Buffer; updatedAt: Date };
 
 export function createRepo(db: Db, keys: Keys) {
   // ponytail: unwraps the account's key on every call (one query and a microsecond of AES); cache per request if it shows.
@@ -24,6 +34,54 @@ export function createRepo(db: Db, keys: Keys) {
     if (!rows[0]?.data_key) throw new Error('No data key for this account');
     return unwrapDataKey(keys, rows[0].data_key, userId);
   }
+  /** A household's own data key (households.data_key), wrapped by the master key as an account's is. q: inside a transaction. */
+  async function householdKey(householdId: string, q: Db['query'] = db.query.bind(db) as Db['query']): Promise<Buffer> {
+    const { rows } = (await q('SELECT data_key FROM households WHERE id = $1', [householdId])) as {
+      rows: { data_key: Buffer }[];
+    };
+    if (!rows[0]) throw new Error('No such household');
+    return unwrapDataKey(keys, rows[0].data_key, 'household ' + householdId);
+  }
+  const recPlace = (householdId: string, part: string) => 'record ' + part + ':' + householdId;
+  /** A new household with its own key, owned by userId: its id. */
+  async function newHousehold(q: Db['query'], userId: string) {
+    const id = crypto.randomUUID(),
+      { wrapped } = newDataKey(keys, 'household ' + id);
+    await q('INSERT INTO households (id, owner_id, data_key) VALUES ($1, $2, $3)', [id, userId, wrapped]);
+    return id;
+  }
+  /** Copies a record to another household or part, sealed again for its new place; a record already there goes up a
+   *  version, so every phone takes the new copy. Nothing to copy, nothing done. */
+  async function copyRecord(q: Db['query'], from: [string, string], to: [string, string]) {
+    const { rows } = (await q('SELECT envelope FROM records WHERE household_id = $1 AND part = $2', from)) as {
+      rows: { envelope: Buffer }[];
+    };
+    if (!rows[0]) return;
+    const plain = open(await householdKey(from[0], q), rows[0].envelope, recPlace(...from));
+    await q(
+      `INSERT INTO records (household_id, part, version, envelope) VALUES ($1, $2, 1, $3)
+       ON CONFLICT (household_id, part) DO UPDATE SET version = records.version + 1, envelope = excluded.envelope, updated_at = now()`,
+      [to[0], to[1], seal(await householdKey(to[0], q), plain, recPlace(...to))],
+    );
+  }
+  /** A member leaves (or is removed): their details stay in the household as the owner's entries about the partner, and
+   *  they start a household of one with their own records and the same member id. */
+  async function leaveIn(q: Db['query'], m: { id: string; user_id: string; household_id: string }) {
+    const own = ['me:' + m.id, 'self:' + m.id];
+    await copyRecord(q, [m.household_id, 'self:' + m.id], [m.household_id, 'self:partner']);
+    const fresh = await newHousehold(q, m.user_id);
+    for (const p of own) await copyRecord(q, [m.household_id, p], [fresh, p]);
+    await q('DELETE FROM records WHERE household_id = $1 AND part = ANY($2)', [m.household_id, own]);
+    await q("UPDATE members SET household_id = $2, role = 'owner', shares = '{}' WHERE id = $1", [m.id, fresh]);
+    await q("UPDATE members SET shares = '{}' WHERE household_id = $1", [m.household_id]);
+  }
+  /** The account's member row when it is a member (not the owner) of a household. */
+  const memberRow = async (q: Db['query'], userId: string) =>
+    (
+      (await q("SELECT id, user_id, household_id FROM members WHERE user_id = $1 AND role = 'member'", [userId])) as {
+        rows: { id: string; user_id: string; household_id: string }[];
+      }
+    ).rows[0];
   const lock = async (userId: string, place: string, b: Buffer) => seal(await keyOf(userId), b, place + ':' + userId);
   const unlock = async (userId: string, place: string, b: Buffer) => open(await keyOf(userId), b, place + ':' + userId);
   const lockText = (userId: string, place: string, s: string) => lock(userId, place, Buffer.from(s, 'utf8'));
@@ -112,14 +170,20 @@ export function createRepo(db: Db, keys: Keys) {
       );
       return rows[0]?.delete_at ?? null;
     },
-    /** Deletes one account now, with everything that cascades from it. */
+    /** Deletes one account now, with everything that cascades from it. A member leaves their household first; an owner's
+     *  household goes with them (ownership is handed over first, if at all). */
     async deleteUser(userId: string) {
-      await db.query('DELETE FROM users WHERE id = $1', [userId]);
+      await tx(async (q) => {
+        const m = await memberRow(q, userId);
+        if (m) await leaveIn(q, m);
+        await q('DELETE FROM users WHERE id = $1', [userId]);
+      });
     },
-    /** Deletes every account whose date has come: sessions, codes and household records go with it (ON DELETE CASCADE).
-     *  The ids deleted, so their photos can go too. */
+    /** Deletes every account whose date has come, as deleteUser does: sessions, codes and household records go with it
+     *  (ON DELETE CASCADE). The ids deleted, so their photos can go too. */
     async purgeDeleted(): Promise<string[]> {
-      const { rows } = await db.query<{ id: string }>('DELETE FROM users WHERE delete_at <= now() RETURNING id');
+      const { rows } = await db.query<{ id: string }>('SELECT id FROM users WHERE delete_at <= now()');
+      for (const r of rows) await this.deleteUser(r.id);
       return rows.map((r) => r.id);
     },
 
@@ -507,6 +571,225 @@ export function createRepo(db: Db, keys: Keys) {
         kind,
       ]);
       return { conflict: cur.rows[0]?.version ?? 0 };
+    },
+
+    // ---- Households (src/households.ts): records by part, sealed with the household's key
+    /** The account's household, made as a household of one the first time: its id, this account's member id and role, and
+     *  every member. */
+    async householdOf(userId: string): Promise<Household> {
+      const find = () =>
+        db.query<{ household_id: string; id: string; role: Role; shares: Share[]; me: boolean }>(
+          'SELECT m.household_id, m.id, m.role, m.shares, m.user_id = $1 AS me FROM members m WHERE m.household_id = (SELECT household_id FROM members WHERE user_id = $1) ORDER BY m.joined_at',
+          [userId],
+        );
+      let { rows } = await find();
+      if (!rows.length) {
+        // Two first calls at once: one makes it, the other's insert fails on the one owner each and finds it.
+        await tx(async (q) => {
+          const id = await newHousehold(q, userId);
+          await q("INSERT INTO members (household_id, user_id, role) VALUES ($1, $2, 'owner')", [id, userId]);
+        }).catch((e: { code?: string }) => {
+          if (e.code !== '23505') throw e;
+        });
+        ({ rows } = await find());
+      }
+      const me = rows.find((r) => r.me)!;
+      return {
+        id: me.household_id,
+        member: me.id,
+        role: me.role,
+        members: rows.map((r) => ({ id: r.id, role: r.role, shares: r.shares })),
+      };
+    },
+    /** The household's records the reader may see (may), opened. A record it may not see is never opened. */
+    async records(householdId: string, may: (part: string) => boolean): Promise<Rec[]> {
+      const { rows } = await db.query<{ part: string; version: number; envelope: Buffer; updated_at: Date }>(
+        'SELECT part, version, envelope, updated_at FROM records WHERE household_id = $1 ORDER BY part',
+        [householdId],
+      );
+      const key = await householdKey(householdId);
+      return rows
+        .filter((r) => may(r.part))
+        .map((r) => ({
+          part: r.part,
+          version: r.version,
+          envelope: open(key, r.envelope, 'record ' + r.part + ':' + householdId),
+          updatedAt: r.updated_at,
+        }));
+    },
+    /** Saves over exactly `version` (0 for the first save). The new version, or the current one as a conflict. */
+    async putRecord(
+      householdId: string,
+      part: string,
+      version: number,
+      envelope: Buffer,
+    ): Promise<{ version: number } | { conflict: number }> {
+      const sealed = seal(await householdKey(householdId), envelope, 'record ' + part + ':' + householdId);
+      const { rowCount } =
+        version === 0
+          ? await db.query(
+              'INSERT INTO records (household_id, part, version, envelope) VALUES ($1, $2, 1, $3) ON CONFLICT DO NOTHING',
+              [householdId, part, sealed],
+            )
+          : await db.query(
+              'UPDATE records SET version = $4, envelope = $3, updated_at = now() WHERE household_id = $1 AND part = $2 AND version = $5',
+              [householdId, part, sealed, version + 1, version],
+            );
+      if (rowCount) return { version: version + 1 };
+      const cur = await db.query<{ version: number }>(
+        'SELECT version FROM records WHERE household_id = $1 AND part = $2',
+        [householdId, part],
+      );
+      return { conflict: cur.rows[0]?.version ?? 0 };
+    },
+
+    // ---- Invites (src/households.ts): the address and the inviter's name sealed with the household key
+    /** Replaces the household's invitation. 'self' when the address is the owner's own. */
+    async putInvite(
+      householdId: string,
+      ownerId: string,
+      email: string,
+      from: string,
+      shares: Share[],
+      codeHash: Buffer,
+      expiresAt: Date,
+    ): Promise<'ok' | 'self'> {
+      const hash = emailHash(keys, email),
+        { rows } = await db.query<{ email_hash: Buffer }>('SELECT email_hash FROM users WHERE id = $1', [ownerId]);
+      if (rows[0]?.email_hash.equals(hash)) return 'self';
+      const key = await householdKey(householdId);
+      await db.query(
+        `INSERT INTO invites (household_id, email, email_hash, from_name, shares, code_hash, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (household_id) DO UPDATE SET email = $2, email_hash = $3, from_name = $4, shares = $5, code_hash = $6,
+           expires_at = $7, attempts = 0, created_at = now()`,
+        [
+          householdId,
+          seal(key, Buffer.from(email), 'invite email:' + householdId),
+          hash,
+          seal(key, Buffer.from(from), 'invite from:' + householdId),
+          shares,
+          codeHash,
+          expiresAt,
+        ],
+      );
+      return 'ok';
+    },
+    /** The household's waiting invitation, or null. */
+    async inviteOf(householdId: string): Promise<Invite | null> {
+      const { rows } = await db.query<{
+        email: Buffer;
+        from_name: Buffer;
+        shares: Share[];
+        expires_at: Date;
+        created_at: Date;
+      }>('SELECT email, from_name, shares, expires_at, created_at FROM invites WHERE household_id = $1', [householdId]);
+      if (!rows[0]) return null;
+      const key = await householdKey(householdId),
+        r = rows[0];
+      return {
+        to: open(key, r.email, 'invite email:' + householdId).toString(),
+        from: open(key, r.from_name, 'invite from:' + householdId).toString(),
+        shares: r.shares,
+        expiresAt: r.expires_at,
+        at: r.created_at,
+      };
+    },
+    /** A new code for the waiting invitation (wrong tries start again). false when there is none. */
+    async newInviteCode(householdId: string, codeHash: Buffer, expiresAt: Date): Promise<boolean> {
+      const { rowCount } = await db.query(
+        'UPDATE invites SET code_hash = $2, expires_at = $3, attempts = 0 WHERE household_id = $1',
+        [householdId, codeHash, expiresAt],
+      );
+      return !!rowCount;
+    },
+    async cancelInvite(householdId: string): Promise<boolean> {
+      return !!(await db.query('DELETE FROM invites WHERE household_id = $1', [householdId])).rowCount;
+    },
+    /** The latest invitation to this account's address whose code matches and is still good: its household, who sent it
+     *  and what they share. A wrong code counts a try against every live invitation to the address. */
+    async inviteFor(
+      userId: string,
+      codeHash: Buffer,
+    ): Promise<{ householdId: string; from: string; shares: Share[] } | null> {
+      const { rows } = await db.query<{ household_id: string; from_name: Buffer; shares: Share[]; ok: boolean }>(
+        `SELECT i.household_id, i.from_name, i.shares, i.code_hash = $2 AS ok FROM invites i JOIN users u ON u.email_hash = i.email_hash
+         WHERE u.id = $1 AND i.expires_at > now() AND i.attempts < 5 ORDER BY i.created_at DESC`,
+        [userId, codeHash],
+      );
+      const hit = rows.find((r) => r.ok);
+      if (!hit) {
+        if (rows.length)
+          await db.query('UPDATE invites SET attempts = attempts + 1 WHERE household_id = ANY($1)', [
+            rows.map((r) => r.household_id),
+          ]);
+        return null;
+      }
+      const from = open(await householdKey(hit.household_id), hit.from_name, 'invite from:' + hit.household_id);
+      return { householdId: hit.household_id, from: from.toString(), shares: hit.shares };
+    },
+    /** Joins the invitation's household as its member, sharing `shares`. The joiner keeps their own records (me, self) and
+     *  member id; their household of one, with its joint records, goes. The owner shares what the invitation said. */
+    async join(userId: string, householdId: string, shares: Share[]): Promise<JoinResult> {
+      return tx(async (q) => {
+        const cur = (
+          (await q(
+            'SELECT m.id, m.household_id, m.role, (SELECT count(*) FROM members x WHERE x.household_id = m.household_id)::int AS n FROM members m WHERE m.user_id = $1',
+            [userId],
+          )) as { rows: { id: string; household_id: string; role: Role; n: number }[] }
+        ).rows[0]!;
+        if (cur.household_id === householdId || cur.role === 'member') return 'in_household';
+        if (cur.n > 1) return 'has_member';
+        const inv = (
+          (await q(
+            'SELECT i.shares, (SELECT count(*) FROM members x WHERE x.household_id = i.household_id)::int AS n FROM invites i WHERE i.household_id = $1 FOR UPDATE',
+            [householdId],
+          )) as { rows: { shares: Share[]; n: number }[] }
+        ).rows[0];
+        if (!inv || inv.n > 1) return 'gone';
+        for (const p of ['me:' + cur.id, 'self:' + cur.id])
+          await copyRecord(q, [cur.household_id, p], [householdId, p]);
+        await q("UPDATE members SET household_id = $2, role = 'member', shares = $3 WHERE id = $1", [
+          cur.id,
+          householdId,
+          shares,
+        ]);
+        await q("UPDATE members SET shares = $2 WHERE household_id = $1 AND role = 'owner'", [householdId, inv.shares]);
+        await q('DELETE FROM households WHERE id = $1', [cur.household_id]);
+        await q('DELETE FROM invites WHERE household_id = $1', [householdId]);
+        return 'joined';
+      });
+    },
+    /** What this member shares with the other. */
+    async setShares(memberId: string, shares: Share[]) {
+      await db.query('UPDATE members SET shares = $2 WHERE id = $1', [memberId, shares]);
+    },
+    /** The member leaves, or the owner removes them: see leaveIn. false when the household has no member. */
+    async endMembership(householdId: string): Promise<boolean> {
+      return tx(async (q) => {
+        const m = (
+          (await q("SELECT id, user_id, household_id FROM members WHERE household_id = $1 AND role = 'member'", [
+            householdId,
+          ])) as { rows: { id: string; user_id: string; household_id: string }[] }
+        ).rows[0];
+        if (!m) return false;
+        await leaveIn(q, m);
+        return true;
+      });
+    },
+    /** The member becomes the owner, and the owner a member. false when the household has no member. */
+    async handOver(householdId: string): Promise<boolean> {
+      return tx(async (q) => {
+        const { rows } = (await q("SELECT user_id FROM members WHERE household_id = $1 AND role = 'member'", [
+          householdId,
+        ])) as { rows: { user_id: string }[] };
+        if (!rows[0]) return false;
+        await q(
+          "UPDATE members SET role = CASE role WHEN 'owner' THEN 'member' ELSE 'owner' END WHERE household_id = $1",
+          [householdId],
+        );
+        await q('UPDATE households SET owner_id = $2 WHERE id = $1', [householdId, rows[0].user_id]);
+        return true;
+      });
     },
 
     // ---- Photos (kept in R2 by src/photos.ts, sealed here with the account's key)
