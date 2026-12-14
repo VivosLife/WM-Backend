@@ -784,6 +784,18 @@ test('admin account help: find by email, sign devices out, resend the code, sche
     assert.equal(a.verified, true);
     assert.equal(a.deleteAt, null);
     assert.equal(a.devices.length, 2);
+    // The household (phase 15 I5): none before the first sync (looking never makes one), then its members and invitation.
+    assert.equal(a.household, null);
+    assert.equal((await t.db.query('SELECT count(*)::int AS n FROM households')).rows[0].n, 0, 'lookup made none');
+    await t.call(
+      'POST',
+      '/household/invite',
+      { email: 'Sam@example.com', name: 'Alex', shares: ['cash'] },
+      phone.accessToken,
+    );
+    const h = (await act('/admin/v1/accounts/lookup', { email: 'alex@example.com', staffId: 's1' })).json().household;
+    assert.deepEqual(h.members, [{ accountId: a.id, email: 'alex@example.com', role: 'owner', shares: [] }]);
+    assert.deepEqual([h.invite.to, h.invite.shares], ['sam@example.com', ['cash']]);
 
     // One device signed out: its token stops working, the other keeps going.
     const devices = (await t.call('GET', '/account/devices', undefined, phone.accessToken)).json().devices;

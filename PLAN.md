@@ -22,7 +22,7 @@ is shared with the developer.
 | 9 | Membership and billing | built; off while `MEMBERSHIP_FREE_UNTIL` is empty |
 | 10 | After the phone app | open |
 | 11 | Admin routes for the central Vivos panel | complaints, support access, account help built; membership open |
-| 12 | Households (partner sharing) | records by part (I2) and invites (I3) built, 11 Dec 2026; support and admin next (I5) |
+| 12 | Households (partner sharing) | records by part (I2) and invites (I3) built 11 Dec 2026; admin lookup shows the household (I5) 14 Dec |
 
 ### 1. Accounts and sessions
 
@@ -104,3 +104,11 @@ member where personal, version, envelope); a data key per household; every recor
 see that part, with tests that unshared records never leave the server; routes to invite, cancel, preview and accept an
 invite, change what is shared, remove, leave and make owner; deleting the owner's account deletes the household unless
 ownership moved first. Invite by mobile number (SMS) is pending.
+
+Built (I5, 14 Dec 2026): `/admin/v1/accounts/lookup` gives `household` (each member's account, email, role and what they
+share, and a waiting invitation; never the records; null before the first sync, and looking never makes one) through
+`repo.householdFor`; the panel's contract and Accounts page show it. Support access needs nothing here: the phone sends
+a copy of only what the person can read.
+
+Built 14 Dec 2026: the `us` record (who is in the couple, names and years of birth) every member reads and writes
+whatever is shared (`mayRead`, migration 013 widens the records' part check).

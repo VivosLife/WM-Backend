@@ -27,6 +27,9 @@ export function mayRead(h: Household, part: string) {
   const [kind, who] = part.split(':'),
     other = h.members.find((m) => m.id !== h.member);
   if (kind === 'me') return who === h.member;
+  // us: who is in the couple (whether there is a partner, married, each person's name and year of birth); every member
+  // reads it whatever is shared, so neither phone shows a blank or missing partner (developer, 14 Dec 2026).
+  if (part === 'us') return true;
   if (kind === 'self') {
     if (who === h.member) return true;
     if (who === NO_PARTNER) return h.role === 'owner';
@@ -64,7 +67,7 @@ export const householdRoutes = (repo: Repo, mail: Mailer) => async (app: Fastify
       role: h.role,
       other: otherOf(h),
       // The parts this phone keeps (mobile/src/store/parts.ts) that it may read and write; the others it shows blank.
-      may: ['me:' + h.member, 'self:' + h.member, 'self:' + otherOf(h), 'money', 'people', 'docs'].filter((p) =>
+      may: ['me:' + h.member, 'self:' + h.member, 'self:' + otherOf(h), 'money', 'people', 'docs', 'us'].filter((p) =>
         mayRead(h, p),
       ),
       partner: other ? { role: other.role, shares: other.shares } : null,

@@ -135,6 +135,25 @@ export const adminRoutes = (repo: Repo, cfg: Config, mail: Mailer) => async (app
         freeUntil: freeUntil && iso(freeUntil),
         paidUntil: paidUntil && iso(paidUntil),
       }))(membershipOf(new Date(), cfg.freeUntil, await repo.paidOf(id))),
+      household: await householdView(id),
+    };
+  };
+  // The account's household (phase 15 I5): each member's account and email, role and what they share, and a waiting
+  // invitation; never the records. null before the account's first sync.
+  const householdView = async (id: string) => {
+    const h = await repo.householdFor(id);
+    if (!h) return null;
+    const invite = await repo.inviteOf(h.id);
+    return {
+      members: await Promise.all(
+        h.members.map(async (m) => ({
+          accountId: m.userId,
+          email: (await repo.accountOf(m.userId))?.email ?? null,
+          role: m.role,
+          shares: m.shares,
+        })),
+      ),
+      invite: invite && { to: invite.to, shares: invite.shares, expiresAt: iso(invite.expiresAt) },
     };
   };
   /** The account in the path and the staff member in the body, or a refusal already sent. */

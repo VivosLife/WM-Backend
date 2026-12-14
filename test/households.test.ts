@@ -76,6 +76,7 @@ async function two(t: Awaited<ReturnType<typeof fresh>>, shares = ['cash', 'cove
   await put(a, `me:${alex.member}`, 0, 'alex only');
   await put(a, `self:${alex.member}`, 0, 'alex figures');
   await put(a, 'self:partner', 0, 'what alex entered about sam');
+  await put(a, 'us', 0, 'who we are');
   await put(b, `me:${sam0.member}`, 0, 'sam settings');
   await put(b, `self:${sam0.member}`, 0, 'sam figures');
   await put(b, 'money', 0, 'sam’s old money');
@@ -132,7 +133,7 @@ test('an invitation: emailed code, preview, join; each reads only what the other
     assert.equal(sam.other, alex.member);
     assert.deepEqual(
       sam.may.map((p: string) => p.replace(alex.member, 'A').replace(sam0.member, 'S')),
-      ['me:S', 'self:S', 'self:A', 'money', 'people'],
+      ['me:S', 'self:S', 'self:A', 'money', 'people', 'us'],
     );
     assert.deepEqual(parts(sam, ids).sort(), [
       'me:S=sam settings',
@@ -140,6 +141,7 @@ test('an invitation: emailed code, preview, join; each reads only what the other
       'people=kids',
       'self:A=alex figures',
       'self:S=sam figures',
+      'us=who we are',
     ]);
     const al = await get(a);
     assert.equal(al.other, sam.member, 'Sam shares Cash flow, so his own figures replace Alex’s entries');
@@ -158,7 +160,15 @@ test('an invitation: emailed code, preview, join; each reads only what the other
     assert.equal(al2.other, 'partner', 'not shared: Alex’s own entries again');
     assert.ok(!parts(al2, ids).some((p) => p.startsWith('self:S')), 'never leaves the server');
     assert.equal((await t.call('PUT', '/household/shares', { shares: ['docs'] }, a)).statusCode, 204);
-    assert.deepEqual(parts(await get(b), ids).sort(), ['docs=photos', 'me:S=sam settings', 'self:S=sam figures']);
+    // us is every member's, whatever is shared: who is in the couple.
+    assert.ok(parts(await get(b), ids).includes('us=who we are'), 'the member reads us with only Documents shared');
+    assert.equal((await put(b, 'us', 1, 'sam’s name added')).statusCode, 200, 'and writes it');
+    assert.deepEqual(parts(await get(b), ids).sort(), [
+      'docs=photos',
+      'me:S=sam settings',
+      'self:S=sam figures',
+      'us=sam’s name added',
+    ]);
   } finally {
     await t.close();
   }

@@ -601,6 +601,25 @@ export function createRepo(db: Db, keys: Keys) {
         members: rows.map((r) => ({ id: r.id, role: r.role, shares: r.shares })),
       };
     },
+    /** The account's household as support sees it (admin account help), without making one: each member's account, role
+     *  and what they share. null for an account that never synced. */
+    async householdFor(userId: string): Promise<{ id: string; members: (Member & { userId: string })[] } | null> {
+      const { rows } = await db.query<{
+        household_id: string;
+        id: string;
+        user_id: string;
+        role: Role;
+        shares: Share[];
+      }>(
+        'SELECT household_id, id, user_id, role, shares FROM members WHERE household_id = (SELECT household_id FROM members WHERE user_id = $1) ORDER BY joined_at',
+        [userId],
+      );
+      if (!rows.length) return null;
+      return {
+        id: rows[0].household_id,
+        members: rows.map((r) => ({ id: r.id, userId: r.user_id, role: r.role, shares: r.shares })),
+      };
+    },
     /** The household's records the reader may see (may), opened. A record it may not see is never opened. */
     async records(householdId: string, may: (part: string) => boolean): Promise<Rec[]> {
       const { rows } = await db.query<{ part: string; version: number; envelope: Buffer; updated_at: Date }>(
