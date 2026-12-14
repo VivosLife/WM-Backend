@@ -103,7 +103,7 @@ Design in `../mobile/PLAN.md` phase 15 I. Server side: `households` (owner), `me
 member where personal, version, envelope); a data key per household; every record read and write checks the member may
 see that part, with tests that unshared records never leave the server; routes to invite, cancel, preview and accept an
 invite, change what is shared, remove, leave and make owner; deleting the owner's account deletes the household unless
-ownership moved first. Invite by mobile number (SMS) is pending.
+ownership moved first. Invite by mobile number (SMS) is postponed by the owner until further notice (14 Dec 2026).
 
 Built (I5, 14 Dec 2026): `/admin/v1/accounts/lookup` gives `household` (each member's account, email, role and what they
 share, and a waiting invitation; never the records; null before the first sync, and looking never makes one) through
@@ -112,3 +112,8 @@ a copy of only what the person can read.
 
 Built 14 Dec 2026: the `us` record (who is in the couple, names and years of birth) every member reads and writes
 whatever is shared (`mayRead`, migration 013 widens the records' part check).
+
+Sign-in tries (14 Dec 2026, migration 014): five wrong passwords for one email in 15 minutes and `/auth/login` answers
+`too_many_tries` (429) until the 15 minutes are up, right password or not, from any address; counted by the email's
+HMAC for any email, so it never tells whether an account exists. The right password or a reset clears it; the hourly
+purge deletes old counts. The per-address limit (10 a minute) stays.

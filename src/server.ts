@@ -1,5 +1,6 @@
 // npm start: migrates, serves, and deletes accounts whose deletion date has passed, with their photos.
 import { buildApp } from './app.ts';
+import { SIGN_IN_REST_MINUTES } from './auth.ts';
 import { createRepo } from './repo.ts';
 import { loadConfig } from './config.ts';
 import { connect, migrate } from './db.ts';
@@ -17,7 +18,11 @@ await app.listen({ host: cfg.host, port: cfg.port });
 // Accounts past their deletion date, and support copies past their 24 hours, are removed at start and every hour.
 // ponytail: an in-process timer for one server; a system timer (cron, systemd) if it ever runs as several.
 const purge = () =>
-  Promise.all([purgeAccounts(repo, photos), repo.purgeSupportAccess()]).then(
+  Promise.all([
+    purgeAccounts(repo, photos),
+    repo.purgeSupportAccess(),
+    repo.purgeSignInTries(SIGN_IN_REST_MINUTES),
+  ]).then(
     ([n, copies]) => {
       if (n) app.log.info({ deleted: n }, 'accounts deleted');
       if (copies) app.log.info({ copies }, 'support copies ended');

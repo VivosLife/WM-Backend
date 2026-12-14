@@ -18,6 +18,10 @@ const token = () => randomBytes(32).toString('base64url');
 /** One address, one account: trimmed and lower-cased (the users table enforces the same). */
 export const normEmail = (email: string) => email.trim().toLowerCase();
 const INVALID = { error: 'invalid_credentials' };
+/** Five wrong passwords for one email in 15 minutes and sign-in waits out the 15 minutes, right password or not, from any
+ *  address; counted for any email, so the wait never tells whether an account has it (developer, 14 Dec 2026). */
+export const SIGN_IN_TRIES = 5,
+  SIGN_IN_REST_MINUTES = 15;
 
 // Verifying against this when the email is unknown keeps login equally slow either way, so timing doesn't reveal accounts.
 const DUMMY = await hash('no account has this password');
@@ -154,9 +158,16 @@ export function authRoutes(app: FastifyInstance, repo: Repo, cfg: Config, mail: 
   );
 
   app.post<{ Body: Creds }>('/auth/login', { ...limited, schema: { body: credentials } }, async (req, reply) => {
-    const u = await repo.userByEmail(normEmail(req.body.email));
+    const email = normEmail(req.body.email);
+    if (await repo.signInResting(email, SIGN_IN_TRIES, SIGN_IN_REST_MINUTES))
+      return reply.code(429).send({ error: 'too_many_tries' });
+    const u = await repo.userByEmail(email);
     const ok = await verify(u?.passwordHash ?? DUMMY, req.body.password);
-    if (!u || !ok) return reply.code(401).send(INVALID);
+    if (!u || !ok) {
+      await repo.signInFailed(email, SIGN_IN_REST_MINUTES);
+      return reply.code(401).send(INVALID);
+    }
+    await repo.signInCleared(email);
     // Only someone with the right password learns this; the app then asks for the emailed code.
     if (!u.verified) return reply.code(403).send({ error: 'email_unverified' });
     return issue(repo, cfg, u.id, req.body.device);
@@ -199,6 +210,7 @@ export function authRoutes(app: FastifyInstance, repo: Repo, cfg: Config, mail: 
       const userId = await repo.useCode(normEmail(req.body.email), 'reset', sha256(req.body.code));
       if (!userId) return reply.code(400).send({ error: 'invalid_code' });
       await repo.resetPassword(userId, await hash(req.body.password));
+      await repo.signInCleared(normEmail(req.body.email));
       return issue(repo, cfg, userId, req.body.device);
     },
   );

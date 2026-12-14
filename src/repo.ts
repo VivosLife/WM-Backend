@@ -440,6 +440,34 @@ export function createRepo(db: Db, keys: Keys) {
       return (await db.query('DELETE FROM support_access WHERE until <= now()')).rowCount ?? 0;
     },
 
+    // ---- Sign-in tries (src/auth.ts): wrong passwords per email, whether or not an account has it.
+    /** Whether this email has had max wrong passwords in the last minutes, so sign-in waits. */
+    async signInResting(email: string, max: number, minutes: number): Promise<boolean> {
+      const { rowCount } = await db.query(
+        'SELECT 1 FROM sign_in_tries WHERE email_hash = $1 AND tries >= $2 AND since > now() - make_interval(mins => $3)',
+        [emailHash(keys, email), max, minutes],
+      );
+      return !!rowCount;
+    },
+    /** One more wrong password; the count starts again once its minutes are over. */
+    async signInFailed(email: string, minutes: number) {
+      await db.query(
+        `INSERT INTO sign_in_tries (email_hash, tries) VALUES ($1, 1)
+         ON CONFLICT (email_hash) DO UPDATE SET
+           tries = CASE WHEN sign_in_tries.since > now() - make_interval(mins => $2) THEN sign_in_tries.tries + 1 ELSE 1 END,
+           since = CASE WHEN sign_in_tries.since > now() - make_interval(mins => $2) THEN sign_in_tries.since ELSE now() END`,
+        [emailHash(keys, email), minutes],
+      );
+    },
+    /** The right password, or a new one: the count is gone. */
+    async signInCleared(email: string) {
+      await db.query('DELETE FROM sign_in_tries WHERE email_hash = $1', [emailHash(keys, email)]);
+    },
+    /** Counts whose minutes are over are deleted. */
+    async purgeSignInTries(minutes: number) {
+      await db.query('DELETE FROM sign_in_tries WHERE since <= now() - make_interval(mins => $1)', [minutes]);
+    },
+
     /** An account as account help shows it (src/admin.ts), or null. */
     async accountOf(userId: string): Promise<{
       email: string;

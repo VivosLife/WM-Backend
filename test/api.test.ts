@@ -939,7 +939,8 @@ test('login is rate limited', async () => {
     const codes = [];
     for (let i = 0; i < 11; i++)
       codes.push(
-        (await t.call('POST', '/auth/login', { email: 'x@example.com', password: 'guess number ' + i })).statusCode,
+        // A new email each time: this is the per-address limit, not the per-email one.
+        (await t.call('POST', '/auth/login', { email: `x${i}@example.com`, password: 'guess number ' + i })).statusCode,
       );
     assert.deepEqual(codes.slice(0, 10), Array(10).fill(401));
     assert.equal(codes[10], 429);
@@ -960,11 +961,12 @@ test('health', async () => {
 test('behind nginx, each visitor has their own sign-in limit (the proxy on this server says who they are)', async () => {
   const t = await fresh();
   try {
+    let n = 0; // a new email each time: this is the per-address limit, not the per-email one
     const login = (ip: string) =>
       t.app.inject({
         method: 'POST',
         url: '/auth/login',
-        payload: { email: 'nobody@example.com', password: 'wrong password' },
+        payload: { email: `nobody${++n}@example.com`, password: 'wrong password' },
         headers: { 'x-forwarded-for': ip },
         remoteAddress: '127.0.0.1',
       });
@@ -976,7 +978,7 @@ test('behind nginx, each visitor has their own sign-in limit (the proxy on this 
       t.app.inject({
         method: 'POST',
         url: '/auth/login',
-        payload: { email: 'nobody@example.com', password: 'wrong password' },
+        payload: { email: `nobody${++n}@example.com`, password: 'wrong password' },
         headers: { 'x-forwarded-for': ip },
         remoteAddress: '198.51.100.7',
       });
@@ -991,4 +993,45 @@ test('a complaint’s day is the UK day: half past midnight in British Summer Ti
   const { ukDay } = await import('../src/complaints.ts');
   assert.equal(ukDay(new Date('2026-07-01T23:30:00Z')), '2026-07-02');
   assert.equal(ukDay(new Date('2026-12-02T23:30:00Z')), '2026-12-02', 'in winter the UK day is the UTC day');
+});
+
+test('sign-in: 5 wrong passwords for one email, from any addresses, and it waits 15 minutes; the same with no account', async () => {
+  const t = await fresh();
+  try {
+    await t.register();
+    let n = 0;
+    // Each try from its own address, so only the count per email can stop them (the per-address limit never does).
+    const login = (email: string, password: string) =>
+      t.app.inject({
+        method: 'POST',
+        url: '/auth/login',
+        payload: { email, password },
+        headers: { 'x-forwarded-for': `198.51.100.${++n}` },
+      });
+    for (let i = 0; i < 5; i++) assert.equal((await login('alex@example.com', 'wrong guess')).statusCode, 401);
+    const right = await login('alex@example.com', 'correct horse');
+    assert.equal(right.statusCode, 429, 'the right password waits too, so the wait gives nothing away');
+    assert.deepEqual(right.json(), { error: 'too_many_tries' });
+    for (let i = 0; i < 5; i++) assert.equal((await login('nobody@example.com', 'wrong guess')).statusCode, 401);
+    assert.equal(
+      (await login('nobody@example.com', 'wrong guess')).statusCode,
+      429,
+      'an email with no account waits the same',
+    );
+    await t.call('POST', '/auth/register', { email: 'sam@example.com', password: 'correct horse' });
+    assert.notEqual((await login('sam@example.com', 'correct horse')).statusCode, 429, 'other emails are not held up');
+    // The 15 minutes pass: the right password signs in and the count starts again.
+    await t.db.query("UPDATE sign_in_tries SET since = since - interval '16 minutes'");
+    assert.equal((await login('alex@example.com', 'correct horse')).statusCode, 200);
+    assert.deepEqual(
+      (
+        await t.db.query(
+          "SELECT count(*)::int AS n FROM sign_in_tries WHERE tries >= 5 AND since > now() - interval '15 minutes'",
+        )
+      ).rows,
+      [{ n: 0 }],
+    );
+  } finally {
+    await t.close();
+  }
 });
