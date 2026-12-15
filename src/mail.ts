@@ -47,6 +47,8 @@ const isDark = (hex: string) => {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b < 128;
 };
 
+// The reader's own fonts: nothing is fetched when an email opens (no Google Fonts, test/mail.test.ts). DM Sans and Manrope
+// still come first for anyone who has them installed.
 const SANS = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
 
 /** A page in the mood's colours, for every email to a person. It keeps to what mail apps draw reliably: tables, inline
@@ -66,7 +68,6 @@ function moodPage(mood: string | null | undefined, title: string, inner: (c: Rec
 <meta name="color-scheme" content="${scheme}">
 <meta name="supported-color-schemes" content="${scheme}">
 <title>${title}</title>
-<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;700&amp;family=Manrope:wght@800&amp;display=swap" rel="stylesheet">
 <style>:root{color-scheme:${scheme};supported-color-schemes:${scheme}}body{margin:0;padding:0}@media (max-width:520px){.wm-pad{padding:28px 22px!important}.wm-code{font-size:32px!important;letter-spacing:6px!important}}</style>
 </head>
 <body style="margin:0;padding:0;background:${c.bg};">
